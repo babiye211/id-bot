@@ -1,6 +1,8 @@
 import os
+import asyncio
 import tempfile
 import fitz  # pymupdf
+from playwright.async_api import async_playwright
 from telegram import Update
 from telegram.ext import (
     ApplicationBuilder,
@@ -11,70 +13,125 @@ from telegram.ext import (
 )
 
 TOKEN = "9136680428:AAHsrmkKhMqeRu6K7u7zcdvwn6P8jT_x5fE"
-
-# ከዚህ ያነሱ ምስሎች (በፒክሰል) መታወቂያ አይደሉም ተብለው ይዘለላሉ
+PORTAL_URL = "https://id.gov.et"
 MIN_SIZE = 200
+
+# ለእያንዳንዱ ተጠቃሚ የሚቆይ መረጃ
+sessions = {}
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "ሰላም! መታወቂያ ያለበት ፒዲኤፍ ላክልኝ፣ መታወቂያውን ብቻ ቆርጬ በምስል እመልስልሃለሁ።"
+        "ሰላም! የፋይዳ ቁጥርህን (12 ዲጂት) ላክልኝ።"
     )
 
 
-async def handle_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    doc = update.message.document
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    text = update.message.text.strip()
+    session = sessions.get(user_id)
 
-    if doc.mime_type != "application/pdf":
-        await update.message.reply_text("እባክህ ፒዲኤፍ ፋይል ብቻ ላክ።")
+    # ደረጃ 2፡ ኦቲፒ እየጠበቅን ከሆነ
+    if session and session["state"] == "waiting_otp":
+        await update.message.reply_text("ኦቲፒውን እያስገባሁ ነው...")
+        await finish_download(update, user_id, text)
         return
 
-    await update.message.reply_text("መታወቂያውን እየፈለግኩ ነው፣ ትንሽ ጠብቅ...")
+    # ደረጃ 1፡ የፋይዳ ቁጥር
+    digits = text.replace(" ", "")
+    if not (digits.isdigit() and len(digits) == 12):
+        await update.message.reply_text("እባክህ ባለ 12 ዲጂት የፋይዳ ቁጥር ላክ።")
+        return
 
-    with tempfile.TemporaryDirectory() as tmp:
-        pdf_path = os.path.join(tmp, "input.pdf")
-        tg_file = await doc.get_file()
-        await tg_file.download_to_drive(pdf_path)
+    await update.message.reply_text("ድረ ገጹን እየከፈትኩ ነው፣ ትንሽ ጠብቅ...")
+    await start_login(update, user_id, digits)
 
-        pdf = fitz.open(pdf_path)
-        count = 0
 
-        for page_number, page in enumerate(pdf):
-            for img in page.get_images(full=True):
-                xref = img[0]
-                try:
-                    pix = fitz.Pixmap(pdf, xref)
-                    # ግልጽነት ያለው ምስል ወደ መደበኛ ቀለም ቀይር
-                    if pix.n - pix.alpha >= 4:
-                        pix = fitz.Pixmap(fitz.csRGB, pix)
-                    if pix.width < MIN_SIZE or pix.height < MIN_SIZE:
-                        continue
-                    count += 1
-                    img_path = os.path.join(tmp, f"id_{count}.png")
-                    pix.save(img_path)
-                    with open(img_path, "rb") as f:
-                        await update.message.reply_document(f)
-                except Exception:
+async def start_login(update: Update, user_id: int, fayda_number: str):
+    try:
+        pw = await async_playwright().start()
+        browser = await pw.chromium.launch(headless=True)
+        context = await browser.new_context(accept_downloads=True)
+        page = await context.new_page()
+        await page.goto(PORTAL_URL, timeout=60000)
+
+        # ማስታወሻ፡ እነዚህ ስሞች ግምት ናቸው፣ በድረ ገጹ ላይ ባለው መሠረት ይስተካከላሉ
+        await page.get_by_role("textbox").first.fill(fayda_number)
+        await page.get_by_role("button", name="Send OTP").click()
+
+        sessions[user_id] = {
+            "state": "waiting_otp",
+            "pw": pw,
+            "browser": browser,
+            "page": page,
+        }
+        await update.message.reply_text(
+            "ኦቲፒ ወደ ስልክህ ተልኳል። እባክህ እዚህ ላክልኝ።"
+        )
+    except Exception as e:
+        await update.message.reply_text(f"ስህተት ተፈጠረ: {e}")
+        await cleanup(user_id)
+
+
+async def finish_download(update: Update, user_id: int, otp: str):
+    session = sessions[user_id]
+    page = session["page"]
+    try:
+        await page.get_by_role("textbox").first.fill(otp)
+        await page.get_by_role("button", name="Verify").click()
+
+        async with page.expect_download(timeout=60000) as dl_info:
+            await page.get_by_role("button", name="Download").click()
+        download = await dl_info.value
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = os.path.join(tmp, "id.pdf")
+            await download.save_as(pdf_path)
+            await send_images(update, pdf_path, tmp)
+    except Exception as e:
+        await update.message.reply_text(f"ስህተት ተፈጠረ: {e}")
+    finally:
+        await cleanup(user_id)
+
+
+async def send_images(update: Update, pdf_path: str, tmp: str):
+    pdf = fitz.open(pdf_path)
+    count = 0
+    for page in pdf:
+        for img in page.get_images(full=True):
+            try:
+                pix = fitz.Pixmap(pdf, img[0])
+                if pix.n - pix.alpha >= 4:
+                    pix = fitz.Pixmap(fitz.csRGB, pix)
+                if pix.width < MIN_SIZE or pix.height < MIN_SIZE:
                     continue
+                count += 1
+                path = os.path.join(tmp, f"id_{count}.png")
+                pix.save(path)
+                with open(path, "rb") as f:
+                    await update.message.reply_document(f)
+            except Exception:
+                continue
+    if count == 0:
+        pix = pdf[0].get_pixmap(dpi=150)
+        path = os.path.join(tmp, "page_1.png")
+        pix.save(path)
+        with open(path, "rb") as f:
+            await update.message.reply_document(f)
+    pdf.close()
 
-        # ምስል ካልተገኘ ሙሉውን የመጀመሪያ ገጽ ወደ ምስል ቀይር
-        if count == 0:
-            pix = pdf[0].get_pixmap(dpi=150)
-            img_path = os.path.join(tmp, "page_1.png")
-            pix.save(img_path)
-            with open(img_path, "rb") as f:
-                await update.message.reply_document(f)
-            await update.message.reply_text(
-                "ምስል አላገኘሁም፣ የመጀመሪያውን ገጽ ወደ ምስል ቀየርኩ።"
-            )
 
-        pdf.close()
+async def cleanup(user_id: int):
+    session = sessions.pop(user_id, None)
+    if session:
+        await session["browser"].close()
+        await session["pw"].stop()
 
 
 def main():
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.Document.ALL, handle_pdf))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     print("ቦቱ እየሰራ ነው...")
     app.run_polling()
 
