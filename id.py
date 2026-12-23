@@ -12,10 +12,13 @@ from telegram.ext import (
 
 TOKEN = "9136680428:AAHsrmkKhMqeRu6K7u7zcdvwn6P8jT_x5fE"
 
+# ከዚህ ያነሱ ምስሎች (በፒክሰል) መታወቂያ አይደሉም ተብለው ይዘለላሉ
+MIN_SIZE = 200
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "ሰላም! ፒዲኤፍ ፋይል ላክልኝ፣ ወደ ምስል ተቀይሮ በፒዲኤፍ እመልስልሃለሁ።"
+        "ሰላም! መታወቂያ ያለበት ፒዲኤፍ ላክልኝ፣ መታወቂያውን ብቻ ቆርጬ በምስል እመልስልሃለሁ።"
     )
 
 
@@ -26,34 +29,46 @@ async def handle_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("እባክህ ፒዲኤፍ ፋይል ብቻ ላክ።")
         return
 
-    await update.message.reply_text("እየቀየርኩ ነው፣ ትንሽ ጠብቅ...")
+    await update.message.reply_text("መታወቂያውን እየፈለግኩ ነው፣ ትንሽ ጠብቅ...")
 
     with tempfile.TemporaryDirectory() as tmp:
         pdf_path = os.path.join(tmp, "input.pdf")
-        out_path = os.path.join(tmp, "converted.pdf")
         tg_file = await doc.get_file()
         await tg_file.download_to_drive(pdf_path)
 
-        src = fitz.open(pdf_path)
-        out = fitz.open()  # አዲስ ባዶ ፒዲኤፍ
+        pdf = fitz.open(pdf_path)
+        count = 0
 
-        # ከ10 ገጽ በላይ እንዳይሆን ገደብ
-        for i, page in enumerate(src):
-            if i >= 10:
-                await update.message.reply_text("የመጀመሪያዎቹን 10 ገጾች ብቻ ቀየርኩ።")
-                break
-            # ገጹን ወደ ምስል ቀይር
-            pix = page.get_pixmap(dpi=150)
-            # በዚያው መጠን አዲስ ገጽ ጨምር፣ ምስሉን ላይ አስቀምጥ
-            new_page = out.new_page(width=page.rect.width, height=page.rect.height)
-            new_page.insert_image(new_page.rect, pixmap=pix)
+        for page_number, page in enumerate(pdf):
+            for img in page.get_images(full=True):
+                xref = img[0]
+                try:
+                    pix = fitz.Pixmap(pdf, xref)
+                    # ግልጽነት ያለው ምስል ወደ መደበኛ ቀለም ቀይር
+                    if pix.n - pix.alpha >= 4:
+                        pix = fitz.Pixmap(fitz.csRGB, pix)
+                    if pix.width < MIN_SIZE or pix.height < MIN_SIZE:
+                        continue
+                    count += 1
+                    img_path = os.path.join(tmp, f"id_{count}.png")
+                    pix.save(img_path)
+                    with open(img_path, "rb") as f:
+                        await update.message.reply_document(f)
+                except Exception:
+                    continue
 
-        out.save(out_path)
-        out.close()
-        src.close()
+        # ምስል ካልተገኘ ሙሉውን የመጀመሪያ ገጽ ወደ ምስል ቀይር
+        if count == 0:
+            pix = pdf[0].get_pixmap(dpi=150)
+            img_path = os.path.join(tmp, "page_1.png")
+            pix.save(img_path)
+            with open(img_path, "rb") as f:
+                await update.message.reply_document(f)
+            await update.message.reply_text(
+                "ምስል አላገኘሁም፣ የመጀመሪያውን ገጽ ወደ ምስል ቀየርኩ።"
+            )
 
-        with open(out_path, "rb") as f:
-            await update.message.reply_document(f, filename="converted.pdf")
+        pdf.close()
 
 
 def main():
