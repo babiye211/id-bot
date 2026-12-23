@@ -1,11 +1,15 @@
 import os
-import asyncio
 import tempfile
 import fitz  # pymupdf
 from playwright.async_api import async_playwright
-from telegram import Update
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+)
 from telegram.ext import (
     ApplicationBuilder,
+    CallbackQueryHandler,
     CommandHandler,
     MessageHandler,
     ContextTypes,
@@ -20,10 +24,37 @@ MIN_SIZE = 200
 sessions = {}
 
 
+def main_menu():
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("📥 በፋይዳ ቁጥር አውርድ", callback_data="download")],
+            [InlineKeyboardButton("ℹ️ እገዛ", callback_data="help")],
+        ]
+    )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "ሰላም! የፋይዳ ቁጥርህን (12 ዲጂት) ላክልኝ።"
+        "ሰላም! ምን ማድረግ ትፈልጋለህ?", reply_markup=main_menu()
     )
+
+
+async def menu_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+
+    if query.data == "download":
+        sessions[user_id] = {"state": "waiting_number"}
+        await query.message.reply_text("የፋይዳ ቁጥርህን (12 ዲጂት) ላክልኝ።")
+    elif query.data == "help":
+        await query.message.reply_text(
+            "1. «በፋይዳ ቁጥር አውርድ» ን ተጫን\n"
+            "2. የፋይዳ ቁጥርህን ላክ\n"
+            "3. ወደ ስልክህ የመጣውን ኦቲፒ ላክ\n"
+            "4. መታወቂያህን በምስል እልክልሃለሁ",
+            reply_markup=main_menu(),
+        )
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -31,20 +62,27 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     session = sessions.get(user_id)
 
+    # ተጠቃሚው ሜኑ ሳይመርጥ ጽሑፍ ከላከ ሜኑውን አሳይ
+    if not session:
+        await update.message.reply_text(
+            "መጀመሪያ ከሜኑው ምረጥ።", reply_markup=main_menu()
+        )
+        return
+
     # ደረጃ 2፡ ኦቲፒ እየጠበቅን ከሆነ
-    if session and session["state"] == "waiting_otp":
+    if session["state"] == "waiting_otp":
         await update.message.reply_text("ኦቲፒውን እያስገባሁ ነው...")
         await finish_download(update, user_id, text)
         return
 
     # ደረጃ 1፡ የፋይዳ ቁጥር
-    digits = text.replace(" ", "")
-    if not (digits.isdigit() and len(digits) == 12):
-        await update.message.reply_text("እባክህ ባለ 12 ዲጂት የፋይዳ ቁጥር ላክ።")
-        return
-
-    await update.message.reply_text("ድረ ገጹን እየከፈትኩ ነው፣ ትንሽ ጠብቅ...")
-    await start_login(update, user_id, digits)
+    if session["state"] == "waiting_number":
+        digits = text.replace(" ", "")
+        if not (digits.isdigit() and len(digits) == 12):
+            await update.message.reply_text("እባክህ ባለ 12 ዲጂት የፋይዳ ቁጥር ላክ።")
+            return
+        await update.message.reply_text("ድረ ገጹን እየከፈትኩ ነው፣ ትንሽ ጠብቅ...")
+        await start_login(update, user_id, digits)
 
 
 async def start_login(update: Update, user_id: int, fayda_number: str):
@@ -69,7 +107,9 @@ async def start_login(update: Update, user_id: int, fayda_number: str):
             "ኦቲፒ ወደ ስልክህ ተልኳል። እባክህ እዚህ ላክልኝ።"
         )
     except Exception as e:
-        await update.message.reply_text(f"ስህተት ተፈጠረ: {e}")
+        await update.message.reply_text(
+            f"ስህተት ተፈጠረ: {e}", reply_markup=main_menu()
+        )
         await cleanup(user_id)
 
 
@@ -88,8 +128,11 @@ async def finish_download(update: Update, user_id: int, otp: str):
             pdf_path = os.path.join(tmp, "id.pdf")
             await download.save_as(pdf_path)
             await send_images(update, pdf_path, tmp)
+        await update.message.reply_text("ተጠናቀቀ!", reply_markup=main_menu())
     except Exception as e:
-        await update.message.reply_text(f"ስህተት ተፈጠረ: {e}")
+        await update.message.reply_text(
+            f"ስህተት ተፈጠረ: {e}", reply_markup=main_menu()
+        )
     finally:
         await cleanup(user_id)
 
@@ -123,7 +166,7 @@ async def send_images(update: Update, pdf_path: str, tmp: str):
 
 async def cleanup(user_id: int):
     session = sessions.pop(user_id, None)
-    if session:
+    if session and "browser" in session:
         await session["browser"].close()
         await session["pw"].stop()
 
@@ -131,6 +174,7 @@ async def cleanup(user_id: int):
 def main():
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(menu_click))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     print("ቦቱ እየሰራ ነው...")
     app.run_polling()
