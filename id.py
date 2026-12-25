@@ -16,7 +16,7 @@ from telegram.ext import (
     filters,
 )
 
-TOKEN = "9136680428:AAGJv48pqmQ8xuvm-5nV3a3dn8vOrRDCdvA"
+TOKEN = "9153471789:AAFHHq2OOyNI6lRfW6___DMSzapN7P0oDJM"
 # የራስህ የቴሌግራም ቁጥር (userinfobot ላይ ታገኛለህ)
 ALLOWED_USER_ID = 589532245
 PORTAL_URL = "https://resident.fayda.et"
