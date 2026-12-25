@@ -16,12 +16,20 @@ from telegram.ext import (
     filters,
 )
 
-TOKEN = "9136680428:AAGtnJMnV32Ah9vvly-IzP8oAx5ftYTZSqc"
+TOKEN = "9136680428:AAGJv48pqmQ8xuvm-5nV3a3dn8vOrRDCdvA"
+# የራስህ የቴሌግራም ቁጥር (userinfobot ላይ ታገኛለህ)
+ALLOWED_USER_ID = 0
 PORTAL_URL = "https://resident.fayda.et"
 MIN_SIZE = 200
+NUMBER_LENGTH = 16
 
 # ለእያንዳንዱ ተጠቃሚ የሚቆይ መረጃ
 sessions = {}
+
+
+def is_allowed(update: Update) -> bool:
+    user = update.effective_user
+    return user is not None and user.id == ALLOWED_USER_ID
 
 
 def main_menu():
@@ -34,19 +42,26 @@ def main_menu():
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
     await update.message.reply_text(
         "ሰላም! ምን ማድረግ ትፈልጋለህ?", reply_markup=main_menu()
     )
 
 
 async def menu_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
     query = update.callback_query
     await query.answer()
     user_id = query.from_user.id
 
     if query.data == "download":
+        await cleanup(user_id)
         sessions[user_id] = {"state": "waiting_number"}
-        await query.message.reply_text("የፋይዳ ቁጥርህን (12 ዲጂት) ላክልኝ።")
+        await query.message.reply_text(
+            f"የፋይዳ ቁጥርህን ({NUMBER_LENGTH} ዲጂት) ላክልኝ።"
+        )
     elif query.data == "help":
         await query.message.reply_text(
             "1. «በፋይዳ ቁጥር አውርድ» ን ተጫን\n"
@@ -58,6 +73,8 @@ async def menu_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_allowed(update):
+        return
     user_id = update.effective_user.id
     text = update.message.text.strip()
     session = sessions.get(user_id)
@@ -78,8 +95,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ደረጃ 1፡ የፋይዳ ቁጥር
     if session["state"] == "waiting_number":
         digits = text.replace(" ", "")
-        if not (digits.isdigit() and len(digits) == 12):
-            await update.message.reply_text("እባክህ ባለ 12 ዲጂት የፋይዳ ቁጥር ላክ።")
+        if not (digits.isdigit() and len(digits) == NUMBER_LENGTH):
+            await update.message.reply_text(
+                f"እባክህ ባለ {NUMBER_LENGTH} ዲጂት የፋይዳ ቁጥር ላክ።"
+            )
             return
         await update.message.reply_text("ድረ ገጹን እየከፈትኩ ነው፣ ትንሽ ጠብቅ...")
         await start_login(update, user_id, digits)
@@ -91,18 +110,20 @@ async def start_login(update: Update, user_id: int, fayda_number: str):
         browser = await pw.chromium.launch(headless=True)
         context = await browser.new_context(accept_downloads=True)
         page = await context.new_page()
+        # ክፍት ለማድረግ እንዲቻል ወዲያውኑ ሴሽን ውስጥ እናስቀምጣለን
+        sessions[user_id] = {
+            "state": "starting",
+            "pw": pw,
+            "browser": browser,
+            "page": page,
+        }
         await page.goto(PORTAL_URL, timeout=60000)
 
         # ማስታወሻ፡ እነዚህ ስሞች ግምት ናቸው፣ በድረ ገጹ ላይ ባለው መሠረት ይስተካከላሉ
         await page.get_by_role("textbox").first.fill(fayda_number)
         await page.get_by_role("button", name="Send OTP").click()
 
-        sessions[user_id] = {
-            "state": "waiting_otp",
-            "pw": pw,
-            "browser": browser,
-            "page": page,
-        }
+        sessions[user_id]["state"] = "waiting_otp"
         await update.message.reply_text(
             "ኦቲፒ ወደ ስልክህ ተልኳል። እባክህ እዚህ ላክልኝ።"
         )
@@ -167,8 +188,11 @@ async def send_images(update: Update, pdf_path: str, tmp: str):
 async def cleanup(user_id: int):
     session = sessions.pop(user_id, None)
     if session and "browser" in session:
-        await session["browser"].close()
-        await session["pw"].stop()
+        try:
+            await session["browser"].close()
+            await session["pw"].stop()
+        except Exception:
+            pass
 
 
 def main():
