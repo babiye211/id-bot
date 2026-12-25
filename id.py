@@ -27,7 +27,7 @@ sessions = {}
 def main_menu():
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("📥 በፋን ቁጥር አውርድ", callback_data="download")],
+            [InlineKeyboardButton("📥 በፋይዳ ቁጥር አውርድ", callback_data="download")],
             [InlineKeyboardButton("ℹ እገዛ", callback_data="help")],
         ]
     )
@@ -46,11 +46,11 @@ async def menu_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if query.data == "download":
         sessions[user_id] = {"state": "waiting_number"}
-        await query.message.reply_text("የፋይዳ ፋን ቁጥርህን (16 ዲጂት) ላክልኝ።")
+        await query.message.reply_text("የፋይዳ ቁጥርህን (12 ዲጂት) ላክልኝ።")
     elif query.data == "help":
         await query.message.reply_text(
-            "1. «በፋን ቁጥር አውርድ» ን ተጫን\n"
-            "2. የፋይዳ ፋን ቁጥርህን ላክ\n"
+            "1. «በፋይዳ ቁጥር አውርድ» ን ተጫን\n"
+            "2. የፋይዳ ቁጥርህን ላክ\n"
             "3. ወደ ስልክህ የመጣውን ኦቲፒ ላክ\n"
             "4. መታወቂያህን በምስል እልክልሃለሁ",
             reply_markup=main_menu(),
@@ -78,8 +78,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ደረጃ 1፡ የፋይዳ ቁጥር
     if session["state"] == "waiting_number":
         digits = text.replace(" ", "")
-        if not (digits.isdigit() and len(digits) == 16):
-            await update.message.reply_text("እባክህ ባለ 16 ዲጂት የፋይዳ ፋን ቁጥር ላክ።")
+        if not (digits.isdigit() and len(digits) == 12):
+            await update.message.reply_text("እባክህ ባለ 12 ዲጂት የፋይዳ ቁጥር ላክ።")
             return
         await update.message.reply_text("ድረ ገጹን እየከፈትኩ ነው፣ ትንሽ ጠብቅ...")
         await start_login(update, user_id, digits)
