@@ -16,7 +16,7 @@ from telegram.ext import (
     filters,
 )
 
-TOKEN ="9136680428:AAGtnJMnV32Ah9vvly-IzP8oAx5ftYTZSqc"
+TOKEN = "9136680428:AAGtnJMnV32Ah9vvly-IzP8oAx5ftYTZSqc"
 PORTAL_URL = "https://resident.fayda.et"
 MIN_SIZE = 200
 
